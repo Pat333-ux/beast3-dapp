@@ -1,0 +1,60 @@
+
+# BEAST 3.0 DApp
+# Google Cloud Build and Cloud Run Deployment
+
+substitutions:
+  _REGION: us-central1
+  _REPOSITORY: beast3-container-repo
+  _SERVICE: beast3-dapp
+  _TAG: latest
+
+steps:
+  # Step 1: Build Docker container
+  - name: gcr.io/cloud-builders/docker
+    id: BUILD-BEAST-DAPP
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:${_TAG}
+      - .
+
+  # Step 2: Run container validation
+  - name: gcr.io/cloud-builders/docker
+    id: VALIDATE-CONTAINER
+    args:
+      - image
+      - inspect
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:${_TAG}
+
+  # Step 3: Publish image to Artifact Registry
+  - name: gcr.io/cloud-builders/docker
+    id: PUSH-BEAST-DAPP
+    args:
+      - push
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:${_TAG}
+
+  # Step 4: Deploy to Google Cloud Run
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    id: DEPLOY-BEAST-DAPP
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:${_TAG}
+      - --region=${_REGION}
+      - --platform=managed
+      - --port=8080
+      - --memory=512Mi
+      - --cpu=1
+      - --min=0
+      - --max=10
+      - --no-allow-unauthenticated
+
+images:
+  - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_SERVICE}:${_TAG}
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+timeout: 1200s
