@@ -1,11 +1,12 @@
-import type {
+import {
   CacheAlertNotification,
   CacheAlertNotificationChannel,
   CacheAlertNotificationResult,
 } from "./api-query-cache-alert-notification";
 
-import type {
+import {
   CacheAlertNotificationRetryService,
+  NotificationRetryResult,
 } from "./api-query-cache-alert-notification-retry";
 
 export type NotificationQueueStatus =
@@ -15,12 +16,14 @@ export type NotificationQueueStatus =
   | "failed";
 
 export interface NotificationQueueItem {
+  notificationId: string;
   notification: CacheAlertNotification;
   status: NotificationQueueStatus;
   attempts: number;
-  queuedAt: string;
+  createdAt: string;
   updatedAt: string;
-  result?: CacheAlertNotificationResult;
+  result?: NotificationRetryResult;
+  error?: string;
 }
 
 export interface NotificationQueueOptions {
@@ -28,59 +31,63 @@ export interface NotificationQueueOptions {
   maximumAttempts: number;
 }
 
+const DEFAULT_OPTIONS: NotificationQueueOptions = {
+  maximumQueueSize: 1000,
+  maximumAttempts: 3,
+};
+
 export class CacheAlertNotificationQueue {
-  private readonly items = new Map<
-    string,
-    NotificationQueueItem
-  >();
+  private readonly items = new Map<string, NotificationQueueItem>();
+
+  private readonly options: NotificationQueueOptions;
 
   private processing = false;
 
   constructor(
     private readonly retryService: CacheAlertNotificationRetryService,
-    private readonly options: NotificationQueueOptions
+    options: Partial<NotificationQueueOptions> = {},
   ) {
+    this.options = {
+      ...DEFAULT_OPTIONS,
+      ...options,
+    };
+
     if (
-      !Number.isInteger(options.maximumQueueSize) ||
-      options.maximumQueueSize < 1
+      !Number.isInteger(this.options.maximumQueueSize) ||
+      this.options.maximumQueueSize <= 0
     ) {
-      throw new Error(
-        "Maximum queue size must be a positive integer."
-      );
+      throw new Error("maximumQueueSize must be a positive integer.");
     }
 
     if (
-      !Number.isInteger(options.maximumAttempts) ||
-      options.maximumAttempts < 1
+      !Number.isInteger(this.options.maximumAttempts) ||
+      this.options.maximumAttempts <= 0
     ) {
-      throw new Error(
-        "Maximum attempts must be a positive integer."
-      );
+      throw new Error("maximumAttempts must be a positive integer.");
     }
   }
 
-  enqueue(
-    notification: CacheAlertNotification
-  ): boolean {
+  enqueue(notification: CacheAlertNotification): boolean {
     if (this.items.has(notification.notificationId)) {
       return false;
     }
 
     if (this.items.size >= this.options.maximumQueueSize) {
-      throw new Error(
-        "Notification queue capacity has been reached."
-      );
+      return false;
     }
 
     const now = new Date().toISOString();
 
-    this.items.set(notification.notificationId, {
-      notification,
+    const item: NotificationQueueItem = {
+      notificationId: notification.notificationId,
+      notification: { ...notification },
       status: "pending",
       attempts: 0,
-      queuedAt: now,
+      createdAt: now,
       updatedAt: now,
-    });
+    };
+
+    this.items.set(item.notificationId, item);
 
     return true;
   }
@@ -91,7 +98,7 @@ export class CacheAlertNotificationQueue {
     }
 
     const item = Array.from(this.items.values()).find(
-      (entry) => entry.status === "pending"
+      (candidate) => candidate.status === "pending",
     );
 
     if (!item) {
@@ -100,71 +107,68 @@ export class CacheAlertNotificationQueue {
 
     this.processing = true;
     item.status = "processing";
+    item.attempts += 1;
     item.updatedAt = new Date().toISOString();
 
     try {
-      const retryResult = await this.retryService.deliver(
-        item.notification
+      const result = await this.retryService.deliver(
+        item.notification,
       );
 
-      item.attempts = retryResult.attempts;
-      item.status = retryResult.success
-        ? "delivered"
-        : "failed";
+      item.result = result;
+      item.status = result.success ? "delivered" : "failed";
 
-      item.result = retryResult.finalResult;
-      item.updatedAt = new Date().toISOString();
-
-      return this.cloneItem(item);
+      if (!result.success) {
+        item.error =
+          result.error ?? "Notification delivery failed.";
+      } else {
+        delete item.error;
+      }
     } catch (error) {
       item.status = "failed";
-      item.updatedAt = new Date().toISOString();
-
-      item.result = {
-        success: false,
-        notificationId: item.notification.notificationId,
-        channel: item.notification.channel as CacheAlertNotificationChannel,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Queue processing failed.",
-      };
-
-      return this.cloneItem(item);
+      item.error =
+        error instanceof Error
+          ? error.message
+          : "Unknown notification delivery error.";
     } finally {
+      item.updatedAt = new Date().toISOString();
       this.processing = false;
     }
+
+    return this.cloneItem(item);
   }
 
-  get(
-    notificationId: string
-  ): NotificationQueueItem | null {
+  get(notificationId: string): NotificationQueueItem | undefined {
     const item = this.items.get(notificationId);
 
-    return item ? this.cloneItem(item) : null;
+    return item ? this.cloneItem(item) : undefined;
   }
 
   list(): NotificationQueueItem[] {
-    return Array.from(this.items.values()).map(
-      (item) => this.cloneItem(item)
+    return Array.from(this.items.values()).map((item) =>
+      this.cloneItem(item),
     );
   }
 
   getPendingCount(): number {
     return Array.from(this.items.values()).filter(
-      (item) => item.status === "pending"
+      (item) => item.status === "pending",
     ).length;
+  }
+
+  getMaximumQueueSize(): number {
+    return this.options.maximumQueueSize;
   }
 
   removeCompleted(): number {
     let removed = 0;
 
-    for (const [id, item] of this.items.entries()) {
+    for (const [notificationId, item] of this.items.entries()) {
       if (
         item.status === "delivered" ||
         item.status === "failed"
       ) {
-        this.items.delete(id);
+        this.items.delete(notificationId);
         removed += 1;
       }
     }
@@ -173,7 +177,7 @@ export class CacheAlertNotificationQueue {
   }
 
   private cloneItem(
-    item: NotificationQueueItem
+    item: NotificationQueueItem,
   ): NotificationQueueItem {
     return {
       ...item,
