@@ -1,0 +1,112 @@
+
+import {
+  APPLICATION_CONFIG,
+  type UserRole,
+} from "./architecture";
+
+export interface NavigationItem {
+  id: string;
+  label: string;
+  path: string;
+  description: string;
+  roles: readonly UserRole[];
+  children?: NavigationItem[];
+}
+
+export const MAIN_NAVIGATION: NavigationItem[] = [
+  {
+    id: "resident",
+    label: "Resident Services",
+    path: "/resident",
+    description: "Access resident services and coordinated resources.",
+    roles: ["resident", "member"],
+  },
+  {
+    id: "member",
+    label: "Member Dashboard",
+    path: "/member",
+    description: "Manage membership and participation.",
+    roles: ["member"],
+  },
+  {
+    id: "wallet",
+    label: "Digital Wallet",
+    path: "/wallet",
+    description: "Connect and manage supported Ethereum wallets.",
+    roles: ["member", "governance"],
+  },
+  {
+    id: "lucr",
+    label: "LUCR Ecosystem",
+    path: "/lucr",
+    description: "View token information and verified transactions.",
+    roles: ["member", "governance"],
+  },
+  {
+    id: "governance",
+    label: "DAO Governance",
+    path: "/governance",
+    description: "Participate in proposals and governance activities.",
+    roles: ["member", "governance"],
+  },
+  {
+    id: "resources",
+    label: "Resource Coordination",
+    path: "/resources",
+    description: "Navigate household services and resource referrals.",
+    roles: ["resident", "member", "administrator"],
+  },
+  {
+    id: "administration",
+    label: "Administration",
+    path: "/administration",
+    description: "Access authorized administrative functions.",
+    roles: ["administrator", "executive"],
+  },
+  {
+    id: "audit",
+    label: "Audit and Accountability",
+    path: "/audit",
+    description: "Review authorized audit and accountability records.",
+    roles: ["administrator", "executive", "governance"],
+  },
+];
+
+export function getNavigationForRole(
+  role: UserRole
+): NavigationItem[] {
+  return MAIN_NAVIGATION.filter((item) =>
+    item.roles.includes(role)
+  );
+}
+
+export function getNavigationItem(
+  id: string
+): NavigationItem | undefined {
+  return MAIN_NAVIGATION.find((item) => item.id === id);
+}
+
+export function isNavigationPathAuthorized(
+  role: UserRole,
+  path: string
+): boolean {
+  const item = MAIN_NAVIGATION.find(
+    (entry) => entry.path === path
+  );
+
+  if (!item) {
+    return false;
+  }
+
+  return item.roles.includes(role);
+}
+
+export function getApplicationNavigation() {
+  return MAIN_NAVIGATION.filter((item) =>
+    APPLICATION_CONFIG.modules.some(
+      (module) =>
+        module.route === item.path &&
+        module.status !== "planned"
+    )
+  );
+}
